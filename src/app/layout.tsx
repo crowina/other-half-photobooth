@@ -28,10 +28,21 @@ export default function RootLayout({
 }>) {
   return (
     <html lang="en">
-      <body className="min-h-dvh bg-[#f5f4f0] font-sans text-neutral-950 antialiased">
+      <body className="flex min-h-dvh flex-col bg-[#f5f4f0] font-sans text-neutral-950 antialiased">
         <AudioProvider>
           <Navbar />
-          <main>{children}</main>
+          <main className="flex-1">{children}</main>
+          <footer className="border-t border-neutral-300/60 bg-[#f5f4f0] py-4 text-center">
+            <a
+              href="https://instagram.com/axmetxd"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1.5 text-[11px] font-medium tracking-[0.14em] text-neutral-500 transition hover:text-neutral-950"
+            >
+              <span>★</span>
+              <span>instagram : @axmetxd</span>
+            </a>
+          </footer>
         </AudioProvider>
       </body>
     </html>
