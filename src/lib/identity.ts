@@ -9,16 +9,27 @@ export const AUTH_COOKIE_NAME = "oh_auth_session";
 const LOCAL_SECRET =
   process.env.AUTH_SECRET || "other-half-local-dev-secret-change-in-prod";
 
+export function normalizeSupabaseUrl(raw?: string): string {
+  if (!raw) return "";
+  let url = raw.trim();
+  if (!url) return "";
+  if (!/^https?:\/\//i.test(url)) {
+    url = `https://${url}`;
+  }
+  url = url.replace(/\/+(rest\/v1|storage\/v1|auth\/v1)?\/?$/i, "");
+  return url.replace(/\/+$/, "");
+}
+
 export function isSupabaseConfigured(): boolean {
   return Boolean(
-    process.env.NEXT_PUBLIC_SUPABASE_URL &&
-      process.env.SUPABASE_SERVICE_ROLE_KEY
+    normalizeSupabaseUrl(process.env.NEXT_PUBLIC_SUPABASE_URL) &&
+      process.env.SUPABASE_SERVICE_ROLE_KEY?.trim()
   );
 }
 
 export function getSupabaseAdmin() {
-  const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
-  const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  const url = normalizeSupabaseUrl(process.env.NEXT_PUBLIC_SUPABASE_URL);
+  const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY?.trim();
   if (!url || !serviceKey) {
     throw new Error("Supabase environment variables are not configured.");
   }
@@ -28,10 +39,11 @@ export function getSupabaseAdmin() {
 }
 
 export function getSupabaseAnon() {
-  const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
-  const anonKey =
+  const url = normalizeSupabaseUrl(process.env.NEXT_PUBLIC_SUPABASE_URL);
+  const anonKey = (
     process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ||
-    process.env.SUPABASE_SERVICE_ROLE_KEY;
+    process.env.SUPABASE_SERVICE_ROLE_KEY
+  )?.trim();
   if (!url || !anonKey) {
     throw new Error("Supabase environment variables are not configured.");
   }

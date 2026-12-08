@@ -66,7 +66,7 @@ async function uploadFrames(
       const storagePath = `sessions/${sessionId}/${side}-${i}.${ext}`;
       const { error } = await admin.storage
         .from("photobooth")
-        .upload(storagePath, buffer, {
+        .upload(storagePath, new Uint8Array(buffer), {
           contentType: mime,
           upsert: true,
         });

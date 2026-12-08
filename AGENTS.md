@@ -120,6 +120,9 @@ src/
   - `next/font/google` падает при сборке в изолированной/офлайн-среде (`ENOTFOUND fonts.googleapis.com`). Используется системный швейцарский гротеск (`Helvetica Neue` / `-apple-system`), что соответствует эстетике референса и гарантирует стабильную сборку.
 - **Лимиты Vercel Functions (~4.5 МБ):**
   - Каждый кадр сжимается на клиенте в JPEG 86% (`540×680`, ~90–180 КБ), суммарно 4 кадра < 0.8 МБ.
+- **Supabase Storage (`Invalid path specified in request URL`):**
+  - **Причина:** Если в `NEXT_PUBLIC_SUPABASE_URL` попал лишний `/` на конце, пробел, `/rest/v1` или отсутствует `https://`, Supabase Storage формирует битый путь с `//` и возвращает `Invalid path specified in request URL`.
+  - **Решение:** В `src/lib/identity.ts` добавлена функция `normalizeSupabaseUrl()`, которая автоматически очищает URL и ключи от пробелов, добавляет `https://` и убирает лишние суффиксы/слеши.
 - **Среда разработки:**
   - Node.js v26 установлен через Homebrew (`/opt/homebrew/bin/node`).
 
