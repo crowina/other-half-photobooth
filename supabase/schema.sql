@@ -4,6 +4,8 @@
 create table if not exists public.sessions (
   id text primary key,
   status text not null default 'waiting' check (status in ('waiting', 'completed')),
+  max_participants integer not null default 2 check (max_participants in (2, 3, 4)),
+  participants jsonb not null default '[]'::jsonb,
   creator_device_id text not null,
   creator_user_id uuid references auth.users(id) on delete set null,
   creator_name text not null default '',
@@ -25,12 +27,17 @@ create index if not exists idx_sessions_creator_device on public.sessions(creato
 create index if not exists idx_sessions_partner_device on public.sessions(partner_device_id);
 create index if not exists idx_sessions_creator_user on public.sessions(creator_user_id);
 create index if not exists idx_sessions_partner_user on public.sessions(partner_user_id);
+create index if not exists idx_sessions_participants on public.sessions using gin (participants);
 create index if not exists idx_sessions_created_at on public.sessions(created_at desc);
 
 -- Enable Row Level Security (API routes use the service_role key on the server)
 alter table public.sessions enable row level security;
 
--- Create public storage bucket for captured half-frames
+-- Explicit grants for service_role (required on newer Supabase projects with sb_secret_* keys)
+grant usage on schema public to service_role;
+grant all on table public.sessions to service_role;
+
+-- Create public storage bucket for captured frames
 insert into storage.buckets (id, name, public)
 values ('photobooth', 'photobooth', true)
 on conflict (id) do nothing;

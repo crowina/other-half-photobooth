@@ -2,7 +2,13 @@ import crypto from "crypto";
 import fs from "fs/promises";
 import path from "path";
 import { getSupabaseAdmin, isSupabaseConfigured } from "./identity";
-import type { BoothSession, FilterId, FrameStyleId } from "./types";
+import type {
+  BoothSession,
+  FilterId,
+  FrameStyleId,
+  GroupSize,
+  ParticipantSlot,
+} from "./types";
 
 const LOCAL_DIR = path.join(process.cwd(), ".local-storage");
 const LOCAL_SESSIONS_FILE = path.join(LOCAL_DIR, "sessions.json");
@@ -19,13 +25,28 @@ export function generateSessionId(): string {
   return id;
 }
 
-function decodeDataUrl(dataUrl: string): { buffer: Buffer; ext: string; mime: string } {
-  const match = dataUrl.match(/^data:(image\/(jpeg|jpg|png|webp));base64,(.+)$/i);
+function clampGroupSize(val: unknown): GroupSize {
+  if (val === 3 || val === 4) return val;
+  return 2;
+}
+
+function decodeDataUrl(dataUrl: string): {
+  buffer: Buffer;
+  ext: string;
+  mime: string;
+} {
+  const match = dataUrl.match(
+    /^data:(image\/(jpeg|jpg|png|webp));base64,(.+)$/i
+  );
   if (!match) {
     throw new Error("Invalid image data URL");
   }
-  const mime = match[1].toLowerCase() === "image/jpg" ? "image/jpeg" : match[1].toLowerCase();
-  const ext = mime === "image/png" ? "png" : mime === "image/webp" ? "webp" : "jpg";
+  const mime =
+    match[1].toLowerCase() === "image/jpg"
+      ? "image/jpeg"
+      : match[1].toLowerCase();
+  const ext =
+    mime === "image/png" ? "png" : mime === "image/webp" ? "webp" : "jpg";
   const buffer = Buffer.from(match[3], "base64");
   if (buffer.byteLength > 2 * 1024 * 1024) {
     throw new Error("Single frame exceeds 2MB limit");
@@ -41,7 +62,8 @@ async function readLocalSessions(): Promise<BoothSession[]> {
   await ensureLocalDirs();
   try {
     const raw = await fs.readFile(LOCAL_SESSIONS_FILE, "utf8");
-    return JSON.parse(raw) as BoothSession[];
+    const parsed = JSON.parse(raw) as BoothSession[];
+    return parsed.map(normalizeSessionShape);
   } catch {
     return [];
   }
@@ -49,21 +71,27 @@ async function readLocalSessions(): Promise<BoothSession[]> {
 
 async function writeLocalSessions(sessions: BoothSession[]) {
   await ensureLocalDirs();
-  await fs.writeFile(LOCAL_SESSIONS_FILE, JSON.stringify(sessions, null, 2), "utf8");
+  await fs.writeFile(
+    LOCAL_SESSIONS_FILE,
+    JSON.stringify(sessions, null, 2),
+    "utf8"
+  );
 }
 
 async function uploadFrames(
   sessionId: string,
-  side: "left" | "right",
+  slotIndex: number,
   dataUrls: string[]
 ): Promise<string[]> {
   const urls: string[] = [];
+  const prefix =
+    slotIndex === 0 ? "left" : slotIndex === 1 ? "right" : `slot-${slotIndex}`;
 
   if (isSupabaseConfigured()) {
     const admin = getSupabaseAdmin();
     for (let i = 0; i < dataUrls.length; i++) {
       const { buffer, ext, mime } = decodeDataUrl(dataUrls[i]);
-      const storagePath = `sessions/${sessionId}/${side}-${i}.${ext}`;
+      const storagePath = `sessions/${sessionId}/${prefix}-${i}.${ext}`;
       const { error } = await admin.storage
         .from("photobooth")
         .upload(storagePath, new Uint8Array(buffer), {
@@ -73,7 +101,9 @@ async function uploadFrames(
       if (error) {
         throw new Error(`Storage upload failed: ${error.message}`);
       }
-      const { data } = admin.storage.from("photobooth").getPublicUrl(storagePath);
+      const { data } = admin.storage
+        .from("photobooth")
+        .getPublicUrl(storagePath);
       urls.push(data.publicUrl);
     }
     return urls;
@@ -84,7 +114,7 @@ async function uploadFrames(
   await fs.mkdir(sessionDir, { recursive: true });
   for (let i = 0; i < dataUrls.length; i++) {
     const { buffer, ext } = decodeDataUrl(dataUrls[i]);
-    const filename = `${side}-${i}.${ext}`;
+    const filename = `${prefix}-${i}.${ext}`;
     await fs.writeFile(path.join(sessionDir, filename), buffer);
     urls.push(`/api/media/${sessionId}/${filename}`);
   }
@@ -94,6 +124,8 @@ async function uploadFrames(
 interface SupabaseSessionRow {
   id: string;
   status: "waiting" | "completed";
+  max_participants?: number | null;
+  participants?: ParticipantSlot[] | null;
   creator_device_id: string;
   creator_user_id: string | null;
   creator_name: string;
@@ -111,10 +143,50 @@ interface SupabaseSessionRow {
   completed_at: string | null;
 }
 
-function mapRow(row: SupabaseSessionRow): BoothSession {
+function normalizeSessionShape(s: BoothSession): BoothSession {
+  const maxParticipants = clampGroupSize(s.maxParticipants);
+  let participants: ParticipantSlot[] = Array.isArray(s.participants)
+    ? s.participants
+    : [];
+
+  if (participants.length === 0) {
+    if (s.leftPhotos?.length > 0) {
+      participants.push({
+        slotIndex: 0,
+        deviceId: s.creatorDeviceId,
+        userId: s.creatorUserId,
+        name: s.creatorName || "",
+        city: s.creatorCity || "",
+        photos: s.leftPhotos,
+        joinedAt: s.createdAt,
+      });
+    }
+    if (s.rightPhotos?.length > 0) {
+      participants.push({
+        slotIndex: 1,
+        deviceId: s.partnerDeviceId || "",
+        userId: s.partnerUserId,
+        name: s.partnerName || "",
+        city: s.partnerCity || "",
+        photos: s.rightPhotos,
+        joinedAt: s.completedAt || s.createdAt,
+      });
+    }
+  }
+
   return {
+    ...s,
+    maxParticipants,
+    participants: [...participants].sort((a, b) => a.slotIndex - b.slotIndex),
+  };
+}
+
+function mapRow(row: SupabaseSessionRow): BoothSession {
+  const base: BoothSession = {
     id: row.id,
     status: row.status,
+    maxParticipants: clampGroupSize(row.max_participants),
+    participants: Array.isArray(row.participants) ? row.participants : [],
     creatorDeviceId: row.creator_device_id,
     creatorUserId: row.creator_user_id,
     creatorName: row.creator_name || "",
@@ -131,6 +203,7 @@ function mapRow(row: SupabaseSessionRow): BoothSession {
     createdAt: row.created_at,
     completedAt: row.completed_at,
   };
+  return normalizeSessionShape(base);
 }
 
 export async function createSession(input: {
@@ -138,22 +211,38 @@ export async function createSession(input: {
   creatorUserId: string | null;
   creatorName: string;
   creatorCity: string;
+  maxParticipants?: GroupSize;
   filter: FilterId;
   frameStyle: FrameStyleId;
   captions: string[];
   leftPhotos: string[];
 }): Promise<BoothSession> {
   const id = generateSessionId();
-  const uploadedLeft = await uploadFrames(id, "left", input.leftPhotos);
+  const maxParticipants = clampGroupSize(input.maxParticipants);
+  const uploadedFirst = await uploadFrames(id, 0, input.leftPhotos);
   const now = new Date().toISOString();
+  const cleanName = input.creatorName.trim().slice(0, 32);
+  const cleanCity = input.creatorCity.trim().slice(0, 32);
+
+  const firstParticipant: ParticipantSlot = {
+    slotIndex: 0,
+    deviceId: input.creatorDeviceId,
+    userId: input.creatorUserId,
+    name: cleanName,
+    city: cleanCity,
+    photos: uploadedFirst,
+    joinedAt: now,
+  };
 
   const session: BoothSession = {
     id,
     status: "waiting",
+    maxParticipants,
+    participants: [firstParticipant],
     creatorDeviceId: input.creatorDeviceId,
     creatorUserId: input.creatorUserId,
-    creatorName: input.creatorName.trim().slice(0, 32),
-    creatorCity: input.creatorCity.trim().slice(0, 32),
+    creatorName: cleanName,
+    creatorCity: cleanCity,
     partnerDeviceId: null,
     partnerUserId: null,
     partnerName: "",
@@ -161,7 +250,7 @@ export async function createSession(input: {
     filter: input.filter,
     frameStyle: input.frameStyle,
     captions: input.captions.slice(0, 4).map((c) => c.trim().slice(0, 80)),
-    leftPhotos: uploadedLeft,
+    leftPhotos: uploadedFirst,
     rightPhotos: [],
     createdAt: now,
     completedAt: null,
@@ -174,6 +263,8 @@ export async function createSession(input: {
       .insert({
         id: session.id,
         status: session.status,
+        max_participants: session.maxParticipants,
+        participants: session.participants,
         creator_device_id: session.creatorDeviceId,
         creator_user_id: session.creatorUserId,
         creator_name: session.creatorName,
@@ -188,7 +279,9 @@ export async function createSession(input: {
       .select()
       .single();
     if (error || !data) {
-      throw new Error(`Failed to create session: ${error?.message ?? "unknown"}`);
+      throw new Error(
+        `Failed to create session: ${error?.message ?? "unknown"}`
+      );
     }
     return mapRow(data as SupabaseSessionRow);
   }
@@ -217,45 +310,81 @@ export async function getSessionById(id: string): Promise<BoothSession | null> {
   return all.find((s) => s.id === id) ?? null;
 }
 
-export async function completeSession(
+export async function joinSession(
   id: string,
   input: {
     partnerDeviceId: string;
     partnerUserId: string | null;
     partnerName: string;
     partnerCity: string;
-    rightPhotos: string[];
+    photos: string[];
   }
 ): Promise<BoothSession> {
   const existing = await getSessionById(id);
   if (!existing) {
     throw new Error("Session not found");
   }
-  if (existing.status === "completed") {
+  if (
+    existing.status === "completed" ||
+    existing.participants.length >= existing.maxParticipants
+  ) {
     throw new Error("Session is already completed");
   }
 
-  const uploadedRight = await uploadFrames(id, "right", input.rightPhotos);
-  const completedAt = new Date().toISOString();
+  const nextSlotIndex = existing.participants.length;
+  const uploaded = await uploadFrames(id, nextSlotIndex, input.photos);
+  const now = new Date().toISOString();
+  const cleanName = input.partnerName.trim().slice(0, 32);
+  const cleanCity = input.partnerCity.trim().slice(0, 32);
+
+  const newParticipant: ParticipantSlot = {
+    slotIndex: nextSlotIndex,
+    deviceId: input.partnerDeviceId,
+    userId: input.partnerUserId,
+    name: cleanName,
+    city: cleanCity,
+    photos: uploaded,
+    joinedAt: now,
+  };
+
+  const nextParticipants = [...existing.participants, newParticipant];
+  const isNowComplete = nextParticipants.length >= existing.maxParticipants;
+  const nextStatus = isNowComplete ? "completed" : "waiting";
+  const completedAt = isNowComplete ? now : null;
+
+  // Keep legacy partner_* and right_photos fields populated for slot 1
+  const partnerDeviceId =
+    nextSlotIndex === 1 ? input.partnerDeviceId : existing.partnerDeviceId;
+  const partnerUserId =
+    nextSlotIndex === 1 ? input.partnerUserId : existing.partnerUserId;
+  const partnerName =
+    nextSlotIndex === 1 ? cleanName : existing.partnerName;
+  const partnerCity =
+    nextSlotIndex === 1 ? cleanCity : existing.partnerCity;
+  const rightPhotos =
+    nextSlotIndex === 1 ? uploaded : existing.rightPhotos;
 
   if (isSupabaseConfigured()) {
     const admin = getSupabaseAdmin();
     const { data, error } = await admin
       .from("sessions")
       .update({
-        status: "completed",
-        partner_device_id: input.partnerDeviceId,
-        partner_user_id: input.partnerUserId,
-        partner_name: input.partnerName.trim().slice(0, 32),
-        partner_city: input.partnerCity.trim().slice(0, 32),
-        right_photos: uploadedRight,
+        status: nextStatus,
+        participants: nextParticipants,
+        partner_device_id: partnerDeviceId,
+        partner_user_id: partnerUserId,
+        partner_name: partnerName,
+        partner_city: partnerCity,
+        right_photos: rightPhotos,
         completed_at: completedAt,
       })
       .eq("id", id)
       .select()
       .single();
     if (error || !data) {
-      throw new Error(`Failed to complete session: ${error?.message ?? "unknown"}`);
+      throw new Error(
+        `Failed to update session: ${error?.message ?? "unknown"}`
+      );
     }
     return mapRow(data as SupabaseSessionRow);
   }
@@ -265,12 +394,13 @@ export async function completeSession(
   if (idx === -1) throw new Error("Session not found");
   const updated: BoothSession = {
     ...all[idx],
-    status: "completed",
-    partnerDeviceId: input.partnerDeviceId,
-    partnerUserId: input.partnerUserId,
-    partnerName: input.partnerName.trim().slice(0, 32),
-    partnerCity: input.partnerCity.trim().slice(0, 32),
-    rightPhotos: uploadedRight,
+    status: nextStatus,
+    participants: nextParticipants,
+    partnerDeviceId,
+    partnerUserId,
+    partnerName,
+    partnerCity,
+    rightPhotos,
     completedAt,
   };
   all[idx] = updated;
@@ -290,10 +420,12 @@ export async function listHistorySessions(params: {
     if (params.deviceId) {
       filters.push(`creator_device_id.eq.${params.deviceId}`);
       filters.push(`partner_device_id.eq.${params.deviceId}`);
+      filters.push(`participants.cs.${JSON.stringify([{ deviceId: params.deviceId }])}`);
     }
     if (params.userId) {
       filters.push(`creator_user_id.eq.${params.userId}`);
       filters.push(`partner_user_id.eq.${params.userId}`);
+      filters.push(`participants.cs.${JSON.stringify([{ userId: params.userId }])}`);
     }
     const { data, error } = await admin
       .from("sessions")
@@ -311,10 +443,13 @@ export async function listHistorySessions(params: {
       const matchDevice =
         params.deviceId &&
         (s.creatorDeviceId === params.deviceId ||
-          s.partnerDeviceId === params.deviceId);
+          s.partnerDeviceId === params.deviceId ||
+          s.participants.some((p) => p.deviceId === params.deviceId));
       const matchUser =
         params.userId &&
-        (s.creatorUserId === params.userId || s.partnerUserId === params.userId);
+        (s.creatorUserId === params.userId ||
+          s.partnerUserId === params.userId ||
+          s.participants.some((p) => p.userId === params.userId));
       return Boolean(matchDevice || matchUser);
     })
     .sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1));
@@ -352,6 +487,12 @@ export async function linkDeviceSessionsToUser(
       s.partnerUserId = userId;
       changed = true;
     }
+    for (const p of s.participants) {
+      if (p.deviceId === deviceId && !p.userId) {
+        p.userId = userId;
+        changed = true;
+      }
+    }
   }
   if (changed) {
     await writeLocalSessions(all);
@@ -368,10 +509,12 @@ export async function deleteSessionByOwner(
   const isOwner =
     (params.deviceId &&
       (existing.creatorDeviceId === params.deviceId ||
-        existing.partnerDeviceId === params.deviceId)) ||
+        existing.partnerDeviceId === params.deviceId ||
+        existing.participants.some((p) => p.deviceId === params.deviceId))) ||
     (params.userId &&
       (existing.creatorUserId === params.userId ||
-        existing.partnerUserId === params.userId));
+        existing.partnerUserId === params.userId ||
+        existing.participants.some((p) => p.userId === params.userId)));
 
   if (!isOwner) return false;
 
@@ -456,8 +599,13 @@ export async function localSignIn(
   return { id: user.id, email: user.email };
 }
 
-export function getLocalMediaPath(sessionId: string, filename: string): string | null {
+export function getLocalMediaPath(
+  sessionId: string,
+  filename: string
+): string | null {
   if (!/^[a-z0-9_-]{4,32}$/i.test(sessionId)) return null;
-  if (!/^(left|right)-[0-3]\.(jpg|jpeg|png|webp)$/i.test(filename)) return null;
+  if (!/^(left|right|slot-[23])-[0-3]\.(jpg|jpeg|png|webp)$/i.test(filename)) {
+    return null;
+  }
   return path.join(LOCAL_UPLOADS_DIR, sessionId, filename);
 }

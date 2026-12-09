@@ -13,7 +13,12 @@ import {
   Loader2,
 } from "lucide-react";
 import { downloadSessionStrip } from "@/lib/canvas";
-import { getFrameStyleConfig, type BoothSession } from "@/lib/types";
+import {
+  formatParticipantsLine,
+  getFrameStyleConfig,
+  getSessionParticipants,
+  type BoothSession,
+} from "@/lib/types";
 
 interface PrinterRevealProps {
   session: BoothSession;
@@ -30,6 +35,8 @@ export function PrinterReveal({
   const [copied, setCopied] = useState(false);
 
   const frame = getFrameStyleConfig(session.frameStyle);
+  const groupSize = session.maxParticipants || 2;
+  const participants = getSessionParticipants(session);
   const dateLabel = new Date(session.completedAt || session.createdAt)
     .toLocaleDateString("en-US", {
       month: "short",
@@ -38,16 +45,21 @@ export function PrinterReveal({
     })
     .toUpperCase();
 
-  const leftTag = [session.creatorName, session.creatorCity]
-    .filter(Boolean)
-    .join(" · ");
-  const rightTag = [session.partnerName, session.partnerCity]
-    .filter(Boolean)
-    .join(" · ");
-  const pairLine =
-    leftTag && rightTag
-      ? `${leftTag} × ${rightTag}`
-      : leftTag || rightTag || "4 POSES · 1 SONG · 2 CITIES";
+  const pairLine = formatParticipantsLine(session);
+
+  const printerWidthClass =
+    groupSize === 4
+      ? "w-[330px] sm:w-[460px]"
+      : groupSize === 3
+        ? "w-[320px] sm:w-[400px]"
+        : "w-[300px] sm:w-[340px]";
+
+  const rowAspectStyle =
+    groupSize === 4
+      ? { aspectRatio: "1800 / 580" }
+      : groupSize === 3
+        ? { aspectRatio: "1440 / 620" }
+        : { aspectRatio: "1080 / 680" };
 
   async function handleDownload(format: "strip" | "story") {
     setDownloading(format);
@@ -102,9 +114,15 @@ export function PrinterReveal({
               <br />
               YOUR STRIP
             </>
-          ) : (
+          ) : groupSize === 2 ? (
             <>
               BOTH HALVES
+              <br />
+              TOGETHER
+            </>
+          ) : (
+            <>
+              ALL {groupSize} OF YOU
               <br />
               TOGETHER
             </>
@@ -187,7 +205,9 @@ export function PrinterReveal({
 
       {/* Center column — Skeuomorphic Photobooth Printer + Sliding Strip */}
       <div className="order-1 flex flex-col items-center justify-center lg:order-2">
-        <div className="relative flex w-[300px] flex-col items-center sm:w-[340px]">
+        <div
+          className={`relative flex flex-col items-center ${printerWidthClass}`}
+        >
           {/* Top Printer Dispenser Bar */}
           <div className="relative z-20 flex h-12 w-full items-center justify-center rounded-xl border border-neutral-300/90 bg-gradient-to-b from-[#fafafa] via-[#ecebe7] to-[#dad8d2] shadow-[0_6px_20px_rgba(0,0,0,0.12)]">
             <div className="h-2.5 w-[82%] rounded-full bg-gradient-to-b from-neutral-950 via-neutral-800 to-neutral-700 shadow-inner" />
@@ -221,30 +241,37 @@ export function PrinterReveal({
               }}
             >
               <div className="flex flex-col gap-1.5">
-                {[0, 1, 2, 3].map((idx) => (
+                {[0, 1, 2, 3].map((rowIdx) => (
                   <div
-                    key={idx}
-                    className="grid aspect-[1080/680] grid-cols-2 overflow-hidden"
-                    style={{ backgroundColor: frame.slotBg }}
+                    key={rowIdx}
+                    className="grid overflow-hidden"
+                    style={{
+                      ...rowAspectStyle,
+                      gridTemplateColumns: `repeat(${groupSize}, minmax(0, 1fr))`,
+                      backgroundColor: frame.slotBg,
+                    }}
                   >
-                    <div className="relative h-full w-full overflow-hidden border-r border-black/20">
-                      {session.leftPhotos[idx] && (
-                        <img
-                          src={session.leftPhotos[idx]}
-                          alt={`Left pose ${idx + 1}`}
-                          className="h-full w-full object-cover"
-                        />
-                      )}
-                    </div>
-                    <div className="relative h-full w-full overflow-hidden">
-                      {session.rightPhotos[idx] && (
-                        <img
-                          src={session.rightPhotos[idx]}
-                          alt={`Right pose ${idx + 1}`}
-                          className="h-full w-full object-cover"
-                        />
-                      )}
-                    </div>
+                    {Array.from({ length: groupSize }).map((_, colIdx) => {
+                      const src = participants[colIdx]?.photos?.[rowIdx];
+                      return (
+                        <div
+                          key={colIdx}
+                          className={`relative h-full w-full overflow-hidden ${
+                            colIdx < groupSize - 1
+                              ? "border-r border-black/20"
+                              : ""
+                          }`}
+                        >
+                          {src && (
+                            <img
+                              src={src}
+                              alt={`Pose ${rowIdx + 1} person ${colIdx + 1}`}
+                              className="h-full w-full object-cover"
+                            />
+                          )}
+                        </div>
+                      );
+                    })}
                   </div>
                 ))}
               </div>

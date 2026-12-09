@@ -16,6 +16,7 @@ import {
   Upload,
   AlertCircle,
   ExternalLink,
+  Users,
 } from "lucide-react";
 import { useBgAudio } from "./AudioProvider";
 import { PrinterReveal } from "./PrinterReveal";
@@ -28,9 +29,11 @@ import {
   POSE_PROMPTS,
   getFilterConfig,
   getFrameStyleConfig,
+  getSessionParticipants,
   type BoothSession,
   type FilterId,
   type FrameStyleId,
+  type GroupSize,
 } from "@/lib/types";
 
 type Phase =
@@ -52,17 +55,22 @@ export function PhotoboothStudio({
 }: PhotoboothStudioProps) {
   const { startMusic, isMuted } = useBgAudio();
 
+  const existingParticipants = existingSession
+    ? getSessionParticipants(existingSession)
+    : [];
+
   const [phase, setPhase] = useState<Phase>(
     existingSession?.status === "completed" ? "completed" : "idle"
   );
   const [completedSession, setCompletedSession] = useState<BoothSession | null>(
     existingSession?.status === "completed" ? existingSession : null
   );
-  const [createdSession, setCreatedSession] = useState<BoothSession | null>(
-    null
-  );
+  const [sharedSession, setSharedSession] = useState<BoothSession | null>(null);
 
   // Settings
+  const [groupSize, setGroupSize] = useState<GroupSize>(
+    existingSession?.maxParticipants ?? 2
+  );
   const [filter, setFilter] = useState<FilterId>(
     existingSession?.filter ?? "bw"
   );
@@ -80,6 +88,10 @@ export function PhotoboothStudio({
   const [name, setName] = useState("");
   const [city, setCity] = useState("");
   const [showSettings, setShowSettings] = useState(false);
+
+  // Active column index for current user
+  const mySlotIndex = mode === "creator" ? 0 : existingParticipants.length;
+  const isLastPerson = mySlotIndex >= groupSize - 1;
 
   // Camera state
   const [facingMode, setFacingMode] = useState<"user" | "environment">("user");
@@ -130,7 +142,10 @@ export function PhotoboothStudio({
   const startCamera = useCallback(
     async (facing: "user" | "environment" = facingMode) => {
       setCameraError(null);
-      if (typeof navigator === "undefined" || !navigator.mediaDevices?.getUserMedia) {
+      if (
+        typeof navigator === "undefined" ||
+        !navigator.mediaDevices?.getUserMedia
+      ) {
         setCameraError(
           "Camera API is unavailable. Make sure you are on HTTPS or localhost, or upload photos manually."
         );
@@ -165,7 +180,6 @@ export function PhotoboothStudio({
     [facingMode, stopCamera]
   );
 
-  // Start camera on mount when not already completed
   useEffect(() => {
     if (phase === "completed") return;
     startCamera("user");
@@ -193,7 +207,6 @@ export function PhotoboothStudio({
       if (!isShootingRef.current) return null;
       setCountdown(null);
 
-      // Flash + Shutter
       setFlashSlot(slotIndex);
       playShutterSound(mutedRef.current);
 
@@ -344,7 +357,7 @@ export function PhotoboothStudio({
     isShootingRef.current = false;
     setCountdown(null);
     setPhotos([null, null, null, null]);
-    setCreatedSession(null);
+    setSharedSession(null);
     setSaveError(null);
     setActiveSlot(0);
     setPhase("idle");
@@ -367,6 +380,7 @@ export function PhotoboothStudio({
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             leftPhotos: validPhotos,
+            maxParticipants: groupSize,
             filter,
             frameStyle,
             captions,
@@ -376,9 +390,9 @@ export function PhotoboothStudio({
         });
         const data = await res.json();
         if (!res.ok) {
-          throw new Error(data.error || "Failed to save your half.");
+          throw new Error(data.error || "Failed to save your strip.");
         }
-        setCreatedSession(data.session);
+        setSharedSession(data.session);
         setPhase("shared");
         stopCamera();
       } else if (existingSession) {
@@ -386,17 +400,22 @@ export function PhotoboothStudio({
           method: "PATCH",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            rightPhotos: validPhotos,
+            photos: validPhotos,
             partnerName: name,
             partnerCity: city,
           }),
         });
         const data = await res.json();
         if (!res.ok) {
-          throw new Error(data.error || "Failed to complete strip.");
+          throw new Error(data.error || "Failed to save your photos.");
         }
-        setCompletedSession(data.session);
-        setPhase("completed");
+        if (data.session.status === "completed") {
+          setCompletedSession(data.session);
+          setPhase("completed");
+        } else {
+          setSharedSession(data.session);
+          setPhase("shared");
+        }
         stopCamera();
       }
     } catch (err) {
@@ -411,6 +430,7 @@ export function PhotoboothStudio({
     existingSession,
     filter,
     frameStyle,
+    groupSize,
     mode,
     name,
     photos,
@@ -418,8 +438,8 @@ export function PhotoboothStudio({
   ]);
 
   const shareUrl =
-    createdSession && typeof window !== "undefined"
-      ? `${window.location.origin}/s/${createdSession.id}`
+    sharedSession && typeof window !== "undefined"
+      ? `${window.location.origin}/s/${sharedSession.id}`
       : "";
 
   const handleCopyShareLink = useCallback(async () => {
@@ -427,8 +447,8 @@ export function PhotoboothStudio({
     if (navigator.share) {
       try {
         await navigator.share({
-          title: "Other Half — Your half is waiting!",
-          text: "I took my half of our 4-pose photobooth strip. Open this link to take yours!",
+          title: "Other Half — Your spot is waiting!",
+          text: `Join our ${groupSize}-person photobooth strip! Open this link to take your 4 poses.`,
           url: shareUrl,
         });
         return;
@@ -443,9 +463,8 @@ export function PhotoboothStudio({
     } catch {
       // Ignore
     }
-  }, [shareUrl]);
+  }, [groupSize, shareUrl]);
 
-  // Completed state -> Printer Reveal!
   if (phase === "completed" && completedSession) {
     return (
       <PrinterReveal
@@ -458,6 +477,33 @@ export function PhotoboothStudio({
   const activeCaption = captions[activeSlot] || captions[0] || "";
   const allCaptured = photos.every(Boolean);
 
+  // Responsive strip width & row aspect ratio based on group size
+  const stripMaxWidthClass =
+    groupSize === 4
+      ? "max-w-[380px] sm:max-w-[500px]"
+      : groupSize === 3
+        ? "max-w-[360px] sm:max-w-[430px]"
+        : "max-w-[330px] sm:max-w-[360px]";
+
+  const rowAspectStyle =
+    groupSize === 4
+      ? { aspectRatio: "1800 / 580" }
+      : groupSize === 3
+        ? { aspectRatio: "1440 / 620" }
+        : { aspectRatio: "1080 / 680" };
+
+  const sharedParticipants = sharedSession
+    ? getSessionParticipants(sharedSession)
+    : [];
+  const joinedCount =
+    phase === "shared" && sharedSession
+      ? sharedParticipants.length
+      : existingParticipants.length;
+
+  const alreadyJoinedNames = existingParticipants
+    .map((p) => p.name || p.city)
+    .filter(Boolean);
+
   return (
     <div className="mx-auto grid min-h-[calc(100dvh-3.5rem)] w-full max-w-7xl grid-cols-1 items-center gap-6 px-4 py-6 sm:px-6 lg:grid-cols-[1fr_auto_1fr] lg:gap-10 lg:py-8">
       {/* LEFT COLUMN — Title, Status, Controls */}
@@ -467,16 +513,29 @@ export function PhotoboothStudio({
         </span>
         <span className="mb-3 text-2xl leading-none text-neutral-950">★</span>
 
-        {phase === "shared" && createdSession ? (
+        {phase === "shared" && sharedSession ? (
           <>
             <h1 className="text-4xl leading-[0.95] font-black tracking-tight text-neutral-950 uppercase sm:text-5xl">
-              YOUR HALF
-              <br />
-              IS READY
+              {groupSize === 2 ? (
+                <>
+                  YOUR HALF
+                  <br />
+                  IS READY
+                </>
+              ) : (
+                <>
+                  {joinedCount} OF {groupSize}
+                  <br />
+                  ARE READY
+                </>
+              )}
             </h1>
             <p className="mt-4 max-w-xs text-sm leading-relaxed text-neutral-600">
-              Send this link to your friend. They&apos;ll see the poses you left
-              them and finish each photo from their room.
+              {groupSize === 2
+                ? "Send this link to your friend. They'll see the poses you left them and finish each photo from their room."
+                : `Send this link to your next friend (${groupSize - joinedCount} ${
+                    groupSize - joinedCount === 1 ? "spot" : "spots"
+                  } left). Everyone uses the same link until the full group strip prints!`}
             </p>
 
             <div className="mt-6 flex w-full max-w-sm flex-wrap items-center gap-2.5">
@@ -493,19 +552,21 @@ export function PhotoboothStudio({
                 ) : (
                   <>
                     <Share2 className="h-3.5 w-3.5" />
-                    Send The Link
+                    {groupSize === 2 ? "Send The Link" : "Send To Next Friend"}
                   </>
                 )}
               </button>
 
-              <button
-                type="button"
-                onClick={handleResetAll}
-                className="flex items-center gap-1.5 border border-neutral-400 bg-transparent px-4 py-3 text-xs font-bold tracking-[0.14em] text-neutral-800 uppercase transition hover:border-neutral-950 hover:text-neutral-950"
-              >
-                <RotateCcw className="h-3.5 w-3.5" />
-                Retake
-              </button>
+              {mode === "creator" && (
+                <button
+                  type="button"
+                  onClick={handleResetAll}
+                  className="flex items-center gap-1.5 border border-neutral-400 bg-transparent px-4 py-3 text-xs font-bold tracking-[0.14em] text-neutral-800 uppercase transition hover:border-neutral-950 hover:text-neutral-950"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  New Strip
+                </button>
+              )}
             </div>
 
             {shareUrl && (
@@ -513,9 +574,9 @@ export function PhotoboothStudio({
                 <div className="flex items-center justify-between gap-2 border border-neutral-300 bg-white/80 px-3 py-2 font-mono text-[11px] text-neutral-700">
                   <span className="truncate">{shareUrl}</span>
                   <Link
-                    href={`/s/${createdSession.id}`}
+                    href={`/s/${sharedSession.id}`}
                     className="shrink-0 text-neutral-500 transition hover:text-neutral-950"
-                    title="Open partner link"
+                    title="Open invite link"
                   >
                     <ExternalLink className="h-3.5 w-3.5" />
                   </Link>
@@ -528,7 +589,7 @@ export function PhotoboothStudio({
                   >
                     Archive
                   </Link>{" "}
-                  — check back once your friend finishes their half.
+                  — check back once everyone joins.
                 </p>
               </div>
             )}
@@ -537,33 +598,71 @@ export function PhotoboothStudio({
           <>
             <h1 className="text-4xl leading-[0.95] font-black tracking-tight text-neutral-950 uppercase sm:text-5xl">
               {mode === "partner" ? (
-                <>
-                  YOUR HALF
-                  <br />
-                  IS WAITING
-                </>
+                groupSize === 2 ? (
+                  <>
+                    YOUR HALF
+                    <br />
+                    IS WAITING
+                  </>
+                ) : (
+                  <>
+                    SPOT {mySlotIndex + 1} OF {groupSize}
+                    <br />
+                    IS WAITING
+                  </>
+                )
               ) : (
                 <>
                   4 POSES
                   <br />1 SONG
-                  <br />2 CITIES
+                  <br />
+                  {groupSize} CITIES
                 </>
               )}
             </h1>
 
             {mode === "partner" && existingSession && (
               <p className="mt-3 max-w-xs text-sm leading-relaxed text-neutral-600">
-                {existingSession.creatorName || "Your friend"}
-                {existingSession.creatorCity
-                  ? ` in ${existingSession.creatorCity}`
-                  : ""}{" "}
-                left their half ready for you. Match their poses in real time!
+                {alreadyJoinedNames.length > 0
+                  ? `${alreadyJoinedNames.join(", ")} already took ${
+                      alreadyJoinedNames.length === 1 ? "their" : "their"
+                    } poses.`
+                  : "Your friends already took their poses."}{" "}
+                {isLastPerson
+                  ? "You're the last one — finish the strip and print it!"
+                  : `Take your spot (#${mySlotIndex + 1} of ${groupSize}) and pass the link on!`}
               </p>
             )}
 
-            {/* Name & City quick inputs (before shooting) */}
+            {/* Group Size Selector (Creator only, before saving) */}
+            {mode === "creator" && (phase === "idle" || phase === "review") && (
+              <div className="mt-5 w-full max-w-xs">
+                <div className="mb-1.5 flex items-center gap-1.5 text-[10px] font-bold tracking-[0.14em] text-neutral-500 uppercase">
+                  <Users className="h-3 w-3" />
+                  <span>Group Size</span>
+                </div>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {([2, 3, 4] as const).map((size) => (
+                    <button
+                      key={size}
+                      type="button"
+                      onClick={() => setGroupSize(size)}
+                      className={`border py-2 text-[11px] font-bold tracking-[0.12em] uppercase transition ${
+                        groupSize === size
+                          ? "border-neutral-950 bg-neutral-950 text-white"
+                          : "border-neutral-300 bg-white/80 text-neutral-800 hover:border-neutral-900"
+                      }`}
+                    >
+                      {size} People
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* Name & City quick inputs */}
             {(phase === "idle" || phase === "review") && (
-              <div className="mt-5 grid w-full max-w-xs grid-cols-2 gap-2">
+              <div className="mt-3.5 grid w-full max-w-xs grid-cols-2 gap-2">
                 <input
                   type="text"
                   value={name}
@@ -584,7 +683,7 @@ export function PhotoboothStudio({
             )}
 
             {/* Primary Controls */}
-            <div className="mt-5 flex w-full max-w-xs flex-col gap-2.5">
+            <div className="mt-4 flex w-full max-w-xs flex-col gap-2.5">
               {phase === "idle" && (
                 <button
                   type="button"
@@ -592,7 +691,11 @@ export function PhotoboothStudio({
                   className="flex w-full items-center justify-center gap-2 bg-neutral-950 px-5 py-3.5 text-xs font-bold tracking-[0.16em] text-white uppercase transition hover:bg-neutral-800"
                 >
                   <Camera className="h-4 w-4" />
-                  {mode === "partner" ? "Take Your Half" : "Start 4 Poses"}
+                  {mode === "partner"
+                    ? groupSize === 2
+                      ? "Take Your Half"
+                      : `Take Spot #${mySlotIndex + 1}`
+                    : "Start 4 Poses"}
                 </button>
               )}
 
@@ -624,7 +727,9 @@ export function PhotoboothStudio({
                     <Sparkles className="h-4 w-4" />
                     {mode === "creator"
                       ? "Save & Get Link"
-                      : "Finish & Print Strip"}
+                      : isLastPerson
+                        ? "Finish & Print Strip"
+                        : "Save & Pass The Link"}
                   </button>
                   <button
                     type="button"
@@ -644,13 +749,13 @@ export function PhotoboothStudio({
               {phase === "saving" && (
                 <div className="flex items-center justify-center gap-2 bg-neutral-950 px-5 py-3.5 text-xs font-bold tracking-[0.16em] text-white uppercase">
                   <Loader2 className="h-4 w-4 animate-spin" />
-                  {mode === "creator"
-                    ? "Creating Share Link..."
-                    : "Developing Strip..."}
+                  {isLastPerson && mode === "partner"
+                    ? "Developing Strip..."
+                    : "Saving Your Spot..."}
                 </div>
               )}
 
-              {/* Utility row: Flip camera + Customize + Upload fallback */}
+              {/* Utility row */}
               {(phase === "idle" || phase === "review") && (
                 <div className="flex items-center gap-2 pt-1">
                   <button
@@ -707,7 +812,7 @@ export function PhotoboothStudio({
               </div>
             )}
 
-            {/* Expandable Style & Options Panel (Creator) */}
+            {/* Expandable Style Panel */}
             <AnimatePresence>
               {showSettings && mode === "creator" && phase !== "shooting" && (
                 <motion.div
@@ -717,7 +822,6 @@ export function PhotoboothStudio({
                   className="mt-4 w-full max-w-xs overflow-hidden border border-neutral-300 bg-white/85 p-3.5 text-xs"
                 >
                   <div className="space-y-3.5">
-                    {/* Filter */}
                     <div>
                       <p className="mb-1.5 text-[10px] font-bold tracking-[0.14em] text-neutral-500 uppercase">
                         Filter
@@ -740,7 +844,6 @@ export function PhotoboothStudio({
                       </div>
                     </div>
 
-                    {/* Frame style */}
                     <div>
                       <p className="mb-1.5 text-[10px] font-bold tracking-[0.14em] text-neutral-500 uppercase">
                         Strip Frame
@@ -763,7 +866,6 @@ export function PhotoboothStudio({
                       </div>
                     </div>
 
-                    {/* Timer + Pose hints */}
                     <div className="flex items-center justify-between gap-2">
                       <div>
                         <p className="mb-1 text-[10px] font-bold tracking-[0.14em] text-neutral-500 uppercase">
@@ -805,7 +907,6 @@ export function PhotoboothStudio({
                       </div>
                     </div>
 
-                    {/* Caption pack */}
                     <div>
                       <p className="mb-1.5 text-[10px] font-bold tracking-[0.14em] text-neutral-500 uppercase">
                         Lyrics / Mood Lines
@@ -838,20 +939,22 @@ export function PhotoboothStudio({
         )}
       </div>
 
-      {/* CENTER COLUMN — 4-Frame Split Photostrip */}
+      {/* CENTER COLUMN — 4-Frame Group Split Photostrip */}
       <div className="order-1 flex flex-col items-center justify-center lg:order-2">
         {/* Mobile compact caption bar */}
-        <div className="mb-3 flex w-full max-w-[340px] items-center justify-between lg:hidden">
+        <div
+          className={`mb-3 flex w-full items-center justify-between lg:hidden ${stripMaxWidthClass}`}
+        >
           <span className="font-mono text-[10px] font-bold tracking-[0.16em] text-neutral-500 uppercase">
-            POSE 0{activeSlot + 1} / 04
+            POSE 0{activeSlot + 1} / 04 · {groupSize}P
           </span>
-          <span className="max-w-[220px] truncate text-right text-[11px] font-black tracking-tight text-neutral-900 uppercase">
+          <span className="max-w-[200px] truncate text-right text-[11px] font-black tracking-tight text-neutral-900 uppercase">
             {activeCaption}
           </span>
         </div>
 
         <div
-          className="relative w-full max-w-[330px] p-2.5 shadow-[0_18px_45px_rgba(0,0,0,0.16)] transition-colors sm:max-w-[360px]"
+          className={`relative w-full p-2.5 shadow-[0_18px_45px_rgba(0,0,0,0.16)] transition-all ${stripMaxWidthClass}`}
           style={{
             backgroundColor: frameCfg.bg,
             border: `1px solid ${frameCfg.border}`,
@@ -859,107 +962,99 @@ export function PhotoboothStudio({
         >
           <div className="flex flex-col gap-2">
             {[0, 1, 2, 3].map((slotIdx) => {
-              const isLeftLive =
-                mode === "creator" &&
-                (phase === "idle" || phase === "shooting") &&
-                activeSlot === slotIdx;
-              const isRightLive =
-                mode === "partner" &&
-                (phase === "idle" || phase === "shooting") &&
-                activeSlot === slotIdx;
-
-              const leftSrc =
-                mode === "creator"
-                  ? photos[slotIdx]
-                  : existingSession?.leftPhotos[slotIdx] ?? null;
-              const rightSrc = mode === "partner" ? photos[slotIdx] : null;
-
               const pose = POSE_PROMPTS[slotIdx];
               const isFlashing = flashSlot === slotIdx;
-              const canRetakeSlot =
-                phase === "review" &&
-                ((mode === "creator" && leftSrc) ||
-                  (mode === "partner" && rightSrc));
+              const canRetakeSlot = phase === "review" && Boolean(photos[slotIdx]);
 
               return (
                 <div
                   key={slotIdx}
-                  className="relative grid aspect-[1080/680] grid-cols-2 overflow-hidden"
-                  style={{ backgroundColor: frameCfg.slotBg }}
+                  className="relative grid overflow-hidden"
+                  style={{
+                    ...rowAspectStyle,
+                    gridTemplateColumns: `repeat(${groupSize}, minmax(0, 1fr))`,
+                    backgroundColor: frameCfg.slotBg,
+                  }}
                 >
-                  {/* LEFT HALF */}
-                  <div className="relative h-full w-full overflow-hidden border-r border-black/30">
-                    {isLeftLive ? (
-                      <video
-                        ref={attachStreamToVideo}
-                        playsInline
-                        muted
-                        autoPlay
-                        className="h-full w-full object-cover"
-                        style={{
-                          filter: filterCfg.cssFilter,
-                          transform:
-                            facingMode === "user" ? "scaleX(-1)" : undefined,
-                        }}
-                      />
-                    ) : leftSrc ? (
-                      <img
-                        src={leftSrc}
-                        alt={`Left pose ${slotIdx + 1}`}
-                        className="h-full w-full object-cover"
-                      />
-                    ) : (
-                      <div className="flex h-full w-full items-center justify-center bg-black/40">
-                        <span className="font-mono text-[10px] tracking-widest text-neutral-500">
-                          0{slotIdx + 1}
-                        </span>
-                      </div>
-                    )}
-                  </div>
+                  {Array.from({ length: groupSize }).map((_, colIdx) => {
+                    const isMyColumn = colIdx === mySlotIndex;
+                    const isLiveHere =
+                      isMyColumn &&
+                      (phase === "idle" || phase === "shooting") &&
+                      activeSlot === slotIdx;
 
-                  {/* RIGHT HALF */}
-                  <div className="relative h-full w-full overflow-hidden">
-                    {isRightLive ? (
-                      <video
-                        ref={attachStreamToVideo}
-                        playsInline
-                        muted
-                        autoPlay
-                        className="h-full w-full object-cover"
-                        style={{
-                          filter: filterCfg.cssFilter,
-                          transform:
-                            facingMode === "user" ? "scaleX(-1)" : undefined,
-                        }}
-                      />
-                    ) : rightSrc ? (
-                      <img
-                        src={rightSrc}
-                        alt={`Right pose ${slotIdx + 1}`}
-                        className="h-full w-full object-cover"
-                      />
-                    ) : (
-                      <div className="flex h-full w-full flex-col items-center justify-center bg-black/55 px-2 text-center">
-                        {showPoseHints &&
-                          mode === "creator" &&
-                          activeSlot === slotIdx &&
-                          phase !== "shared" && (
-                            <div className="flex flex-col items-center gap-1 text-white/65">
-                              {pose.symbol === "heart" ? (
-                                <Heart className="h-5 w-5 stroke-[1.5]" />
-                              ) : (
-                                <span className="text-xs font-bold tracking-widest">
-                                  ★
+                    let imgSrc: string | null = null;
+                    if (phase === "shared" && sharedParticipants[colIdx]) {
+                      imgSrc = sharedParticipants[colIdx].photos[slotIdx] ?? null;
+                    } else if (isMyColumn) {
+                      imgSrc = photos[slotIdx];
+                    } else if (existingParticipants[colIdx]) {
+                      imgSrc =
+                        existingParticipants[colIdx].photos[slotIdx] ?? null;
+                    }
+
+                    const showHintHere =
+                      showPoseHints &&
+                      colIdx === mySlotIndex + 1 &&
+                      activeSlot === slotIdx &&
+                      phase !== "shared" &&
+                      !imgSrc;
+
+                    return (
+                      <div
+                        key={colIdx}
+                        className={`relative h-full w-full overflow-hidden ${
+                          colIdx < groupSize - 1
+                            ? "border-r border-black/30"
+                            : ""
+                        }`}
+                      >
+                        {isLiveHere ? (
+                          <video
+                            ref={attachStreamToVideo}
+                            playsInline
+                            muted
+                            autoPlay
+                            className="h-full w-full object-cover"
+                            style={{
+                              filter: filterCfg.cssFilter,
+                              transform:
+                                facingMode === "user"
+                                  ? "scaleX(-1)"
+                                  : undefined,
+                            }}
+                          />
+                        ) : imgSrc ? (
+                          <img
+                            src={imgSrc}
+                            alt={`Pose ${slotIdx + 1} person ${colIdx + 1}`}
+                            className="h-full w-full object-cover"
+                          />
+                        ) : (
+                          <div className="flex h-full w-full flex-col items-center justify-center bg-black/50 px-1 text-center">
+                            {showHintHere ? (
+                              <div className="flex flex-col items-center gap-1 text-white/65">
+                                {pose.symbol === "heart" ? (
+                                  <Heart className="h-4 w-4 stroke-[1.5]" />
+                                ) : (
+                                  <span className="text-[11px] font-bold tracking-widest">
+                                    ★
+                                  </span>
+                                )}
+                                <span className="text-[8px] font-bold tracking-[0.12em] uppercase">
+                                  {pose.title}
                                 </span>
-                              )}
-                              <span className="text-[9px] font-bold tracking-[0.14em] uppercase">
-                                {pose.title}
+                              </div>
+                            ) : (
+                              <span className="font-mono text-[9px] tracking-widest text-neutral-500">
+                                {isMyColumn ? `0${slotIdx + 1}` : `P${colIdx + 1}`}
                               </span>
-                            </div>
-                          )}
+                            )}
+                          </div>
+                        )}
                       </div>
-                    )}
-                  </div>
+                    );
+                  })}
 
                   {/* Slot Counter Badge on active slot */}
                   {activeSlot === slotIdx && phase === "shooting" && (

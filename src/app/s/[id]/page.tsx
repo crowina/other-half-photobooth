@@ -19,25 +19,34 @@ export async function generateMetadata({
     };
   }
 
+  const count = session.maxParticipants || 2;
+  const joined = session.participants?.length || 1;
   const creatorLabel = session.creatorName || "Your friend";
+
   if (session.status === "completed") {
     return {
       title: "Our Photobooth Strip — other half",
-      description: `Completed 2-city photobooth strip from ${creatorLabel}${session.partnerName ? ` & ${session.partnerName}` : ""}.`,
+      description: `Completed ${count}-person photobooth strip from ${creatorLabel} and friends.`,
       openGraph: {
         title: "Our Photobooth Strip — other half",
-        description: "4 poses, 1 song, 2 cities. View and download our strip!",
+        description: `4 poses, 1 song, ${count} cities. View and download our strip!`,
       },
     };
   }
 
   return {
-    title: `${creatorLabel}'s half is waiting — other half`,
-    description: `Open to see ${creatorLabel}'s 4 poses and finish your half of the photobooth strip!`,
+    title:
+      count > 2
+        ? `Spot ${joined + 1} of ${count} is waiting — other half`
+        : `${creatorLabel}'s half is waiting — other half`,
+    description: `Open to see ${creatorLabel}'s poses and join the ${count}-person photobooth strip!`,
     openGraph: {
-      title: `${creatorLabel}'s half is waiting — other half`,
+      title:
+        count > 2
+          ? `Spot ${joined + 1} of ${count} is waiting — other half`
+          : `${creatorLabel}'s half is waiting — other half`,
       description:
-        "Finish your half of our 4-pose photobooth strip from your room.",
+        "Join our 4-pose photobooth strip from your room.",
     },
   };
 }

@@ -7,9 +7,9 @@ import {
   readDeviceId,
 } from "@/lib/identity";
 import {
-  completeSession,
   deleteSessionByOwner,
   getSessionById,
+  joinSession,
 } from "@/lib/storage";
 
 export async function GET(
@@ -44,17 +44,21 @@ export async function PATCH(
     const body = await request.json();
     const {
       rightPhotos,
+      photos,
       partnerName = "",
       partnerCity = "",
     } = body as {
       rightPhotos?: string[];
+      photos?: string[];
       partnerName?: string;
       partnerCity?: string;
     };
 
-    if (!Array.isArray(rightPhotos) || rightPhotos.length !== 4) {
+    const submittedPhotos = Array.isArray(photos) ? photos : rightPhotos;
+
+    if (!Array.isArray(submittedPhotos) || submittedPhotos.length !== 4) {
       return NextResponse.json(
-        { error: "Exactly 4 photos are required to finish the strip." },
+        { error: "Exactly 4 photos are required to join the strip." },
         { status: 400 }
       );
     }
@@ -62,12 +66,12 @@ export async function PATCH(
     const { deviceId, isNew } = await getOrCreateDeviceId();
     const user = await getCurrentUser();
 
-    const session = await completeSession(id, {
+    const session = await joinSession(id, {
       partnerDeviceId: deviceId,
       partnerUserId: user?.id ?? null,
       partnerName,
       partnerCity,
-      rightPhotos,
+      photos: submittedPhotos,
     });
 
     const res = NextResponse.json({ session });

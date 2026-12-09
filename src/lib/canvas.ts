@@ -1,6 +1,8 @@
 import {
+  formatParticipantsLine,
   getFilterConfig,
   getFrameStyleConfig,
+  getSessionParticipants,
   type BoothSession,
   type FilterId,
 } from "./types";
@@ -165,23 +167,37 @@ export async function renderPhotoStripCanvas(
   format: "strip" | "story" = "strip"
 ): Promise<HTMLCanvasElement> {
   const frame = getFrameStyleConfig(session.frameStyle);
-  const leftImgs = await Promise.all(
-    session.leftPhotos.slice(0, 4).map((url) => loadImage(url))
-  );
-  const rightImgs =
-    session.rightPhotos.length >= 4
-      ? await Promise.all(session.rightPhotos.slice(0, 4).map((url) => loadImage(url)))
-      : [];
+  const groupSize = session.maxParticipants || 2;
+  const participants = getSessionParticipants(session);
 
-  // Render the core photostrip first
-  const stripW = 1080;
+  // Load images per participant column (col 0..groupSize-1, row 0..3)
+  const loadedColumns: (HTMLImageElement | null)[][] = await Promise.all(
+    Array.from({ length: groupSize }).map(async (_, colIdx) => {
+      const p = participants[colIdx];
+      if (!p || !Array.isArray(p.photos)) return [null, null, null, null];
+      return Promise.all(
+        [0, 1, 2, 3].map(async (rowIdx) => {
+          const url = p.photos[rowIdx];
+          if (!url) return null;
+          try {
+            return await loadImage(url);
+          } catch {
+            return null;
+          }
+        })
+      );
+    })
+  );
+
+  // Dynamic strip geometry for 2, 3, or 4 columns
   const padX = 48;
   const padTop = 52;
   const gapY = 26;
   const footerH = 186;
-  const innerW = stripW - padX * 2; // 984
-  const halfW = innerW / 2; // 492
-  const slotH = 620;
+  const colW = groupSize === 4 ? 360 : groupSize === 3 ? 420 : 492;
+  const slotH = groupSize === 4 ? 480 : groupSize === 3 ? 560 : 620;
+  const innerW = colW * groupSize;
+  const stripW = innerW + padX * 2;
   const stripH = padTop + slotH * 4 + gapY * 3 + footerH;
 
   const stripCanvas = document.createElement("canvas");
@@ -199,23 +215,24 @@ export async function renderPhotoStripCanvas(
   ctx.lineWidth = 4;
   ctx.strokeRect(2, 2, stripW - 4, stripH - 4);
 
-  // Draw 4 frames
-  for (let i = 0; i < 4; i++) {
-    const y = padTop + i * (slotH + gapY);
+  // Draw 4 rows x groupSize columns
+  for (let rowIdx = 0; rowIdx < 4; rowIdx++) {
+    const y = padTop + rowIdx * (slotH + gapY);
 
     ctx.fillStyle = frame.slotBg;
     ctx.fillRect(padX, y, innerW, slotH);
 
-    if (leftImgs[i]) {
-      drawCoverImage(ctx, leftImgs[i], padX, y, halfW, slotH);
+    for (let colIdx = 0; colIdx < groupSize; colIdx++) {
+      const img = loadedColumns[colIdx]?.[rowIdx];
+      const x = padX + colIdx * colW;
+      if (img) {
+        drawCoverImage(ctx, img, x, y, colW, slotH);
+      }
+      if (colIdx > 0) {
+        ctx.fillStyle = "rgba(0, 0, 0, 0.22)";
+        ctx.fillRect(x - 1, y, 2, slotH);
+      }
     }
-    if (rightImgs[i]) {
-      drawCoverImage(ctx, rightImgs[i], padX + halfW, y, halfW, slotH);
-    }
-
-    // Subtle center seam
-    ctx.fillStyle = "rgba(0, 0, 0, 0.22)";
-    ctx.fillRect(padX + halfW - 1, y, 2, slotH);
   }
 
   // Footer typography
@@ -229,29 +246,20 @@ export async function renderPhotoStripCanvas(
     })
     .toUpperCase();
 
-  const leftTag = [session.creatorName, session.creatorCity]
-    .filter(Boolean)
-    .join(" · ");
-  const rightTag = [session.partnerName, session.partnerCity]
-    .filter(Boolean)
-    .join(" · ");
-  const pairLine =
-    leftTag && rightTag
-      ? `${leftTag}  ×  ${rightTag}`.toUpperCase()
-      : leftTag || rightTag
-        ? (leftTag || rightTag).toUpperCase()
-        : "4 POSES  ·  1 SONG  ·  2 CITIES";
+  const pairLine = formatParticipantsLine(session);
 
   drawStar(ctx, padX + 18, footerTop + 62, 16, frame.text);
 
   ctx.fillStyle = frame.text;
-  ctx.font = "700 34px -apple-system, BlinkMacSystemFont, 'Helvetica Neue', sans-serif";
+  ctx.font =
+    "700 34px -apple-system, BlinkMacSystemFont, 'Helvetica Neue', sans-serif";
   ctx.textBaseline = "middle";
   ctx.fillText("OTHER HALF", padX + 48, footerTop + 64);
 
   ctx.fillStyle = frame.subtext;
-  ctx.font = "500 22px -apple-system, BlinkMacSystemFont, 'Helvetica Neue', sans-serif";
-  ctx.fillText(pairLine, padX, footerTop + 118);
+  ctx.font =
+    "500 22px -apple-system, BlinkMacSystemFont, 'Helvetica Neue', sans-serif";
+  ctx.fillText(pairLine, padX, footerTop + 118, innerW);
 
   ctx.textAlign = "right";
   ctx.fillText(dateLabel, stripW - padX, footerTop + 64);
@@ -270,27 +278,34 @@ export async function renderPhotoStripCanvas(
   const sctx = storyCanvas.getContext("2d");
   if (!sctx) throw new Error("Canvas context unavailable");
 
-  // Warm paper background
   sctx.fillStyle = "#f5f4f0";
   sctx.fillRect(0, 0, storyW, storyH);
 
-  // Top editorial header
   drawStar(sctx, storyW / 2 - 125, 118, 16, "#111111");
   sctx.fillStyle = "#111111";
-  sctx.font = "800 38px -apple-system, BlinkMacSystemFont, 'Helvetica Neue', sans-serif";
+  sctx.font =
+    "800 38px -apple-system, BlinkMacSystemFont, 'Helvetica Neue', sans-serif";
   sctx.textAlign = "center";
   sctx.textBaseline = "middle";
   sctx.fillText("OTHER HALF", storyW / 2 + 18, 120);
 
   sctx.fillStyle = "#6b665c";
-  sctx.font = "600 22px -apple-system, BlinkMacSystemFont, 'Helvetica Neue', sans-serif";
-  sctx.fillText("4 POSES  ·  1 SONG  ·  2 CITIES", storyW / 2, 168);
+  sctx.font =
+    "600 22px -apple-system, BlinkMacSystemFont, 'Helvetica Neue', sans-serif";
+  sctx.fillText(
+    `4 POSES  ·  1 SONG  ·  ${groupSize} CITIES`,
+    storyW / 2,
+    168
+  );
 
-  // Place scaled photostrip centered with drop shadow
-  const targetH = 1520;
-  const targetW = (stripW / stripH) * targetH;
+  // Fit strip cleanly inside story frame (respecting both max height and max width for 3-4 col strips)
+  const maxBoxW = 920;
+  const maxBoxH = 1500;
+  const scale = Math.min(maxBoxW / stripW, maxBoxH / stripH);
+  const targetW = stripW * scale;
+  const targetH = stripH * scale;
   const dx = (storyW - targetW) / 2;
-  const dy = 225;
+  const dy = 225 + (maxBoxH - targetH) / 2;
 
   sctx.save();
   sctx.shadowColor = "rgba(0, 0, 0, 0.22)";
@@ -299,11 +314,11 @@ export async function renderPhotoStripCanvas(
   sctx.drawImage(stripCanvas, dx, dy, targetW, targetH);
   sctx.restore();
 
-  // Bottom subtle watermark
   sctx.fillStyle = "#8a857a";
-  sctx.font = "500 20px -apple-system, BlinkMacSystemFont, 'Helvetica Neue', sans-serif";
+  sctx.font =
+    "500 20px -apple-system, BlinkMacSystemFont, 'Helvetica Neue', sans-serif";
   sctx.textAlign = "center";
-  sctx.fillText(pairLine, storyW / 2, 1815);
+  sctx.fillText(pairLine, storyW / 2, 1815, 960);
   sctx.fillText(dateLabel, storyW / 2, 1852);
 
   return storyCanvas;

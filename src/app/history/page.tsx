@@ -16,7 +16,9 @@ import {
 } from "lucide-react";
 import { downloadSessionStrip } from "@/lib/canvas";
 import {
+  formatParticipantsLine,
   getFrameStyleConfig,
+  getSessionParticipants,
   type AuthUser,
   type BoothSession,
 } from "@/lib/types";
@@ -192,6 +194,8 @@ export default function HistoryPage() {
         <div className="mt-8 grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-3">
           {filtered.map((session) => {
             const frame = getFrameStyleConfig(session.frameStyle);
+            const groupSize = session.maxParticipants || 2;
+            const participants = getSessionParticipants(session);
             const isCompleted = session.status === "completed";
             const dateStr = new Date(
               session.completedAt || session.createdAt
@@ -201,12 +205,13 @@ export default function HistoryPage() {
               year: "numeric",
             });
 
-            const leftLabel = [session.creatorName, session.creatorCity]
-              .filter(Boolean)
-              .join(" · ");
-            const rightLabel = [session.partnerName, session.partnerCity]
-              .filter(Boolean)
-              .join(" · ");
+            const pairSummary = formatParticipantsLine(session);
+            const miniRowAspect =
+              groupSize === 4
+                ? { aspectRatio: "1800 / 580" }
+                : groupSize === 3
+                  ? { aspectRatio: "1440 / 620" }
+                  : { aspectRatio: "1080 / 680" };
 
             return (
               <div
@@ -226,12 +231,12 @@ export default function HistoryPage() {
                       {isCompleted ? (
                         <>
                           <Check className="h-3 w-3" />
-                          Completed
+                          Completed · {groupSize}P
                         </>
                       ) : (
                         <>
                           <Clock className="h-3 w-3" />
-                          Waiting for friend
+                          Waiting ({participants.length}/{groupSize})
                         </>
                       )}
                     </span>
@@ -243,41 +248,54 @@ export default function HistoryPage() {
                   {/* Mini Strip Preview */}
                   <Link
                     href={`/s/${session.id}`}
-                    className="mx-auto block w-[190px] p-2 shadow-md transition hover:scale-[1.015]"
+                    className={`mx-auto block p-2 shadow-md transition hover:scale-[1.015] ${
+                      groupSize === 4
+                        ? "w-[235px]"
+                        : groupSize === 3
+                          ? "w-[215px]"
+                          : "w-[190px]"
+                    }`}
                     style={{
                       backgroundColor: frame.bg,
                       border: `1px solid ${frame.border}`,
                     }}
                   >
                     <div className="flex flex-col gap-1">
-                      {[0, 1, 2, 3].map((i) => (
+                      {[0, 1, 2, 3].map((rowIdx) => (
                         <div
-                          key={i}
-                          className="grid aspect-[1080/680] grid-cols-2 overflow-hidden"
-                          style={{ backgroundColor: frame.slotBg }}
+                          key={rowIdx}
+                          className="grid overflow-hidden"
+                          style={{
+                            ...miniRowAspect,
+                            gridTemplateColumns: `repeat(${groupSize}, minmax(0, 1fr))`,
+                            backgroundColor: frame.slotBg,
+                          }}
                         >
-                          <div className="h-full w-full overflow-hidden border-r border-black/20">
-                            {session.leftPhotos[i] && (
-                              <img
-                                src={session.leftPhotos[i]}
-                                alt=""
-                                className="h-full w-full object-cover"
-                              />
-                            )}
-                          </div>
-                          <div className="flex h-full w-full items-center justify-center overflow-hidden bg-black/40">
-                            {session.rightPhotos[i] ? (
-                              <img
-                                src={session.rightPhotos[i]}
-                                alt=""
-                                className="h-full w-full object-cover"
-                              />
-                            ) : (
-                              <span className="text-[8px] font-bold tracking-widest text-neutral-500 uppercase">
-                                ?
-                              </span>
-                            )}
-                          </div>
+                          {Array.from({ length: groupSize }).map((_, colIdx) => {
+                            const src = participants[colIdx]?.photos?.[rowIdx];
+                            return (
+                              <div
+                                key={colIdx}
+                                className={`flex h-full w-full items-center justify-center overflow-hidden bg-black/40 ${
+                                  colIdx < groupSize - 1
+                                    ? "border-r border-black/20"
+                                    : ""
+                                }`}
+                              >
+                                {src ? (
+                                  <img
+                                    src={src}
+                                    alt=""
+                                    className="h-full w-full object-cover"
+                                  />
+                                ) : (
+                                  <span className="text-[8px] font-bold tracking-widest text-neutral-500 uppercase">
+                                    ?
+                                  </span>
+                                )}
+                              </div>
+                            );
+                          })}
                         </div>
                       ))}
                     </div>
@@ -286,9 +304,7 @@ export default function HistoryPage() {
                   {/* Pair details */}
                   <div className="mt-4 text-center">
                     <p className="truncate text-xs font-bold tracking-wider text-neutral-900 uppercase">
-                      {leftLabel || "Creator"}{" "}
-                      <span className="text-neutral-400">×</span>{" "}
-                      {rightLabel || (isCompleted ? "Friend" : "Waiting...")}
+                      {pairSummary}
                     </p>
                   </div>
                 </div>

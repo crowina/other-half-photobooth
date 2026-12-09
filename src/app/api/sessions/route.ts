@@ -7,7 +7,7 @@ import {
   isSupabaseConfigured,
 } from "@/lib/identity";
 import { createSession, listHistorySessions } from "@/lib/storage";
-import type { FilterId, FrameStyleId } from "@/lib/types";
+import type { FilterId, FrameStyleId, GroupSize } from "@/lib/types";
 
 export async function GET() {
   try {
@@ -42,6 +42,7 @@ export async function POST(request: Request) {
     const body = await request.json();
     const {
       leftPhotos,
+      maxParticipants = 2,
       filter = "bw",
       frameStyle = "black",
       captions = [],
@@ -49,6 +50,7 @@ export async function POST(request: Request) {
       creatorCity = "",
     } = body as {
       leftPhotos?: string[];
+      maxParticipants?: GroupSize;
       filter?: FilterId;
       frameStyle?: FrameStyleId;
       captions?: string[];
@@ -71,6 +73,7 @@ export async function POST(request: Request) {
       creatorUserId: user?.id ?? null,
       creatorName,
       creatorCity,
+      maxParticipants,
       filter,
       frameStyle,
       captions: Array.isArray(captions) ? captions : [],

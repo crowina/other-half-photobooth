@@ -1,10 +1,23 @@
 export type FilterId = "bw" | "noir" | "warm" | "color";
 export type FrameStyleId = "black" | "cream" | "white";
 export type SessionStatus = "waiting" | "completed";
+export type GroupSize = 2 | 3 | 4;
+
+export interface ParticipantSlot {
+  slotIndex: number;
+  deviceId: string;
+  userId: string | null;
+  name: string;
+  city: string;
+  photos: string[];
+  joinedAt: string;
+}
 
 export interface BoothSession {
   id: string;
   status: SessionStatus;
+  maxParticipants: GroupSize;
+  participants: ParticipantSlot[];
   creatorDeviceId: string;
   creatorUserId: string | null;
   creatorName: string;
@@ -180,4 +193,46 @@ export function getFilterConfig(id: FilterId): FilterConfig {
 
 export function getFrameStyleConfig(id: FrameStyleId): FrameStyleConfig {
   return FRAME_STYLES.find((f) => f.id === id) ?? FRAME_STYLES[0];
+}
+
+export function getSessionParticipants(session: BoothSession): ParticipantSlot[] {
+  if (Array.isArray(session.participants) && session.participants.length > 0) {
+    return [...session.participants].sort((a, b) => a.slotIndex - b.slotIndex);
+  }
+  const fallback: ParticipantSlot[] = [];
+  if (session.leftPhotos?.length > 0) {
+    fallback.push({
+      slotIndex: 0,
+      deviceId: session.creatorDeviceId,
+      userId: session.creatorUserId,
+      name: session.creatorName || "",
+      city: session.creatorCity || "",
+      photos: session.leftPhotos,
+      joinedAt: session.createdAt,
+    });
+  }
+  if (session.rightPhotos?.length > 0) {
+    fallback.push({
+      slotIndex: 1,
+      deviceId: session.partnerDeviceId || "",
+      userId: session.partnerUserId,
+      name: session.partnerName || "",
+      city: session.partnerCity || "",
+      photos: session.rightPhotos,
+      joinedAt: session.completedAt || session.createdAt,
+    });
+  }
+  return fallback;
+}
+
+export function formatParticipantsLine(session: BoothSession): string {
+  const list = getSessionParticipants(session);
+  const tags = list
+    .map((p) => [p.name, p.city].filter(Boolean).join(" · "))
+    .filter(Boolean);
+  if (tags.length > 0) {
+    return tags.join("  ×  ").toUpperCase();
+  }
+  const count = session.maxParticipants || 2;
+  return `4 POSES  ·  1 SONG  ·  ${count} CITIES`;
 }
